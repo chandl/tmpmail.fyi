@@ -52,6 +52,11 @@ SMTP_ADDR=:25
 SMTP_TLS_CERT_FILE=/certs/fullchain.pem # Optional; set both TLS paths to enable SMTP STARTTLS.
 SMTP_TLS_KEY_FILE=/certs/privkey.pem
 HTTP_ADDR=:8080
+ADMIN_ENABLED=false
+ADMIN_ADDR=127.0.0.1:8081
+ANALYTICS_ENABLED=false
+ANALYTICS_EVENT_TTL=720h
+ANALYTICS_MAX_STORAGE_BYTES=1073741824
 METRICS_ADDR=127.0.0.1:9090
 MESSAGE_TTL=1h
 MAX_MESSAGE_BYTES=2097152
@@ -90,7 +95,7 @@ Open the UI with an inbox local part, for example `/?inbox=build-482`. The UI ap
 
 The UI is a two-pane mail reader (list first on small screens) with pagination, refresh, new-address, and copy-address controls. The initial page renders only the selected message body, defaulting to the newest message; other bodies load when selected. Message links include a `message` query parameter so reading also works without JavaScript. While the tab is visible it checks the first page every 10 seconds and reloads when its ordered message IDs or pagination state change. This removes expired entries, keeps the displayed page bounded, and handles bursts larger than a page. The selected message is retained when it remains on that page; otherwise selection falls back to the newest message. Older pages pause automatic checks. It displays browser-local timestamps, keeps original headers behind a disclosure, and supports `↑`/`↓` (or `j`/`k`) to move between messages and `R` to refresh. Templates, CSS, and JS live in `internal/app/assets/ui` and are embedded in the binary; there is no frontend build step.
 
-Messages are stored unchanged as raw `.eml` files. For the reader, tmpmail parses MIME multipart messages and displays the HTML part by default when one is present, with a **Formatted / Plain text** toggle. Text parts are converted from their declared character set to UTF-8 after transfer decoding; missing or unknown character sets use UTF-8 with invalid bytes replaced. Attachment downloads preserve their transfer-decoded bytes. HTML is sanitized and rendered in a sandboxed iframe; links open in a new tab, while scripts, forms, and remote images remain blocked. Blocked images are drawn as placeholders and counted above the message (1–2px images are flagged as tracking pixels). In the dark theme an optional **Dark preview** approximates dark mode by inverting the email's colors. Each message also offers copyable `curl` commands for the JSON API.
+Messages are stored unchanged as raw `.eml` files. For the reader, tmpmail parses MIME multipart messages and displays the HTML part by default when one is present, with a **Formatted / Plain text** toggle. Text parts are converted from their declared character set to UTF-8 after transfer decoding; missing or unknown character sets use UTF-8 with invalid bytes replaced. Attachment downloads preserve their transfer-decoded bytes. HTML is sanitized and rendered in a sandboxed iframe; links open in a new tab, while scripts and forms remain blocked. Remote images are blocked by default; a per-message **Load images / Block images** toggle lets the reader enable them for that message until the page is reloaded. Loading images may reveal the reader’s IP address and that the message was opened to the sender; blocking them again cannot undo requests already sent. Blocked images are drawn as placeholders and counted above the message (1–2px images are flagged as tracking pixels). In the dark theme an optional **Dark preview** approximates dark mode by inverting the email's colors. Each message also offers copyable `curl` commands for the JSON API.
 
 ## Local development
 
@@ -118,6 +123,72 @@ GET /api/v1/inboxes/{full-recipient-address}?limit=25&offset=0
 GET /api/v1/messages/{message-id}
 GET /openapi.json
 ```
+
+## Private admin dashboard
+
+Enable `ADMIN_ENABLED=true` for a separate admin UI/API on `127.0.0.1:8081`.
+Enable `ANALYTICS_ENABLED=true` to collect metadata in `DATA_DIR/analytics.db`,
+using its own SQLite WAL connection pool. The public listener and metrics listener
+keep their existing roles. The two admin pages are **Overview** and **Activity**:
+process/runtime, SMTP capacity and TLS, mail storage and cleanup, delivery/request
+counts, traffic buckets, rankings, and a filtered, paginated metadata log.
+
+The dashboard refreshes every five seconds while visible. Use the Live control
+to pause updates or Refresh to fetch a new snapshot manually. Traffic uses labeled
+count/time axes and per-interval details. Runtime and analytics details appear in a compact service panel
+on Overview. The service panel also shows effective startup limits,
+client-IP attribution, mail expiration, logging, and metrics settings; hover a
+setting to see its environment variable name. Activity shows history freshness
+without repeating runtime details and uses compact table rows with expandable metadata.
+Its event labels match the filter options: SMTP delivery, SMTP rejection, HTTP
+request, and HTTP poll; HTTP · all types includes both HTTP types.
+Its field filters distinguish exact inbox/domain/IP matches from sender/user-agent
+text matches and apply only when submitted; removable chips show active filters,
+and Clear all restores the default view. Response-code filtering covers HTTP statuses
+and SMTP accepted deliveries (250). SMTP rejections recorded by the application
+include connection overload (421), invalid recipient domains (550), oversized DATA
+(552), read failures (554), and storage failures (451). DATA failures are recorded
+per accepted recipient; connection failures may have no sender or recipient.
+Protocol-parser rejections before application callbacks are not recorded. Response times across HTTP, SMTP deliveries, and SMTP rejections can be sorted
+fastest or slowest first. SMTP delivery duration covers DATA reading and storage,
+shared by recipients in that transaction. Older deliveries without timing sort last. Live refresh preserves unapplied edits.
+
+The public header, inbox introduction, and privacy page display the configured
+`MESSAGE_TTL` in readable units, using the same lifetime as message storage.
+
+Admin access has **no application authentication**. A separate port is only a
+network boundary: keep it private using loopback, a private network, or an SSH
+tunnel. For Docker, set `ADMIN_ADDR=:8081` inside the container and uncomment only
+`127.0.0.1:8081:8081` in Compose. Never publish it on all host interfaces or route
+it through the public proxy. Other containers on the same Docker network can reach
+that container listener, so use a trusted Compose network. On remote hosts, use
+`ssh -L 8081:127.0.0.1:8081 your-host` and open `http://127.0.0.1:8081` locally.
+
+Detailed events default to `ANALYTICS_EVENT_TTL=720h` (30 days); shorter positive
+retention is allowed, values above 30 days are rejected. Analytics history survives
+mail expiry. `ANALYTICS_MAX_STORAGE_BYTES` defaults to 1 GiB. Cleanup removes expired
+events and evicts the oldest retained events under storage pressure. This is an
+application storage budget, not an exact filesystem quota: SQLite indexes, free
+pages, checkpointing, WAL and temporary growth need disk headroom. Thirty days is
+a maximum, never guaranteed available history. Overview shows the configured TTL,
+earliest retained timestamp, early evictions, storage and ingestion status.
+
+Collection is best-effort through one bounded in-memory queue and a background
+batch writer. Queue overflow or bounded write retries drop events without rejecting
+mail or public requests. Restart/crash losses are possible and may be uncounted;
+there is no outbox, cross-database transaction, or historical rollup. Dropped-event
+and ingestion freshness indicators help identify incomplete or stale history.
+
+A delivery means one successfully persisted recipient: three accepted recipients
+produce three events. SMTP source IPs and HTTP caller IPs have separate meanings;
+IPs are callers, not verified users. Envelope senders and raw bounded user agents
+are unverified claims. Automatic inbox polls carry `X-Tmpmail-Poll: 1`; this
+identifiable but spoofable marker separates polling from other HTTP requests,
+which are not necessarily intentional user actions. HTTP attribution uses the same
+explicit trusted-proxy header policy as rate limiting. Analytics never stores MIME
+bodies, attachments, arbitrary headers or query strings. Admin traffic is excluded
+from product HTTP metrics and event collection. Keep the data volume persistent
+and protect analytics metadata as sensitive operational data.
 
 ## Metrics and logs
 
@@ -168,11 +239,89 @@ tmpmail
   restart: unless-stopped
 ```
 
-The named volume holds both `mail.db` and raw `.eml` message files, so container recreation does not remove mail. Copy [`.env.example`](.env.example) to `.env` and edit it for the deployment; `.env` is ignored by Git. The Compose file accepts a missing `.env` for inspection, but tmpmail requires `MAIL_DOMAIN`, so create it before starting the service.
+The named volume holds `mail.db`, optional `analytics.db` (including its WAL), and raw `.eml` message files, so container recreation does not remove mail. Copy [`.env.example`](.env.example) to `.env` and edit it for the deployment; `.env` is ignored by Git. The Compose file accepts a missing `.env` for inspection, but tmpmail requires `MAIL_DOMAIN`, so create it before starting the service.
 
 ### HTTPS (optional)
 
-The included Compose file serves the UI directly on port `8080` over HTTP. To use HTTPS, place your preferred reverse proxy in front of `http://127.0.0.1:8080`; certificate management is deliberately outside this minimal deployment.
+The included Compose file serves the UI directly on port `8080` over HTTP. To use HTTPS, place your preferred reverse proxy in front of `http://127.0.0.1:8080`; or enable built-in automatic TLS with the standalone deployment below.
+
+The private admin overview includes separate **Web TLS** and **SMTP TLS** cards showing automatic/manual/off mode, configured hostname, readiness, expiry and time remaining. Staging certificates and certificates expiring within seven days are highlighted. Expand certificate details to inspect the issuer, validity start, DNS names and SHA-256 fingerprint. These details refresh with the existing admin polling, read active certificate state without starting ACME requests, and exclude private keys, file paths, account credentials and contact email.
+
+### Manual HTTPS certificates (optional)
+
+Supply a certificate chain and private key readable by tmpmail, and disable automatic web TLS:
+
+```dotenv
+AUTO_TLS_WEB_ENABLED=false
+AUTO_TLS_SMTP_ENABLED=false
+WEB_DOMAIN=inbox.example.com
+HTTPS_TLS_CERT_FILE=/certs/web-fullchain.pem
+HTTPS_TLS_KEY_FILE=/certs/web-privkey.pem
+```
+
+Use `docker compose -f compose.tls.yaml up -d --build` for the public port mappings. Stage the files in the existing read-only `/certs` mount (the `smtp-certs` volume), or replace that mount with a read-only directory containing your certificate files. Both HTTPS file settings are required together. `WEB_DOMAIN` defaults to `MAIL_DOMAIN`; the certificate must cover that hostname and be currently valid. `HTTPS_ADDR` controls the HTTPS listener (default `:8443`). HTTP redirects to HTTPS and retains the local health endpoint.
+
+Manual HTTPS uses the same file reload mechanism as SMTP: a complete valid replacement is adopted on the next handshake, while incomplete or invalid replacements leave the last valid pair active. An external certificate manager must handle issuance and renewal. Expired HTTPS certificates fail handshakes and health checks. No CA account, staging setting or terms acceptance is needed when both automatic TLS toggles are disabled.
+
+Manual web certificates can be combined with automatic SMTP TLS: set `AUTO_TLS_SMTP_ENABLED=true` and `ACME_ACCEPT_TOS=true`, keeping `AUTO_TLS_WEB_ENABLED=false`. HTTP validation remains available for the mail hostname, and no automatic certificate is requested for a distinct manual web hostname. You can also supply manual SMTP certificates using the existing SMTP file settings, independently of the web mode. Automatic and manual certificates cannot both be configured for the same service.
+
+### Built-in automatic TLS (optional)
+
+Copy `.env.example` to `.env`, set the domain and enable automatic TLS:
+
+```dotenv
+MAIL_DOMAIN=mail.example.com
+AUTO_TLS_ENABLED=true
+ACME_ACCEPT_TOS=true
+ACME_EMAIL=admin@example.com
+# Optional separate UI/API hostname; otherwise MAIL_DOMAIN is used:
+# WEB_DOMAIN=inbox.example.com
+```
+
+Leave `SMTP_TLS_CERT_FILE` and `SMTP_TLS_KEY_FILE` empty; manual SMTP certificate files and automatic SMTP TLS are mutually exclusive. Manual SMTP certificates can be used alongside automatic web TLS. `MAIL_DOMAIN` must also be the SMTP hostname used by the MX record when automatic SMTP TLS is enabled. Hostnames with automatic TLS enabled must have public A/AAAA records pointing to the host; any published IPv6 address must also work. Allow public TCP 25, 80, and 443. Keep port 80 reachable for renewals. No DNS API credentials are needed.
+
+```sh
+docker compose -f compose.tls.yaml up -d --build
+```
+
+`compose.tls.yaml` is a standalone alternative to `compose.yaml`, not an override. It maps public ports 80/443 to unprivileged container listeners 8080/8443 and does not publish port 8080 separately. Stop the old Compose deployment before switching, retaining its data volume. Use the same Compose project name so the existing `tmpmail-data` volume is reused. Open `https://mail.example.com` (or the configured `WEB_DOMAIN`).
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `AUTO_TLS_ENABLED` | `false` | Default for both service toggles. |
+| `AUTO_TLS_WEB_ENABLED` | `AUTO_TLS_ENABLED` | Override automatic HTTPS for the UI/API. |
+| `AUTO_TLS_SMTP_ENABLED` | `AUTO_TLS_ENABLED` | Override automatic SMTP STARTTLS. |
+| `WEB_DOMAIN` | `MAIL_DOMAIN` | Optional separate UI/API hostname. |
+| `ACME_ACCEPT_TOS` | `false` | Required acceptance of the CA subscriber terms in automatic mode. |
+| `ACME_EMAIL` | Empty | Optional ACME account contact address; changing it does not update an already registered account. |
+| `ACME_DEBUG` | `false` | Log ACME request/response metadata for troubleshooting. Network errors and HTTP error statuses are logged even when disabled. |
+| `ACME_STAGING` | `false` | Use the Let's Encrypt test environment; its certificates are not publicly trusted. |
+| `ACME_CACHE_DIR` | `DATA_DIR/acme` | Persistent certificate and ACME account storage, separated into production/staging directories. |
+| `HTTP_ADDR` | `:8080` | Challenges, health checks, and redirects in automatic mode. |
+| `HTTPS_TLS_CERT_FILE` / `HTTPS_TLS_KEY_FILE` | Empty | Manual HTTPS certificate chain and private key; incompatible with automatic web TLS. |
+| `HTTPS_ADDR` | `:8443` | HTTPS application listener; expose it publicly on port 443. |
+
+For example, keep HTTPS but disable automatic SMTP TLS:
+
+```dotenv
+AUTO_TLS_ENABLED=true
+AUTO_TLS_WEB_ENABLED=true
+AUTO_TLS_SMTP_ENABLED=false
+```
+
+For SMTP-only automatic TLS, use `AUTO_TLS_WEB_ENABLED=false` and `AUTO_TLS_SMTP_ENABLED=true`. The UI/API continues serving HTTP, and the HTTP listener answers certificate challenges. No HTTPS listener or redirects are started in that mode; keep public port 80 reachable for SMTP certificate validation. Set both overrides to `false` to disable automatic TLS entirely. Disabling automatic SMTP TLS preserves manually supplied SMTP certificates, or plaintext SMTP if none are configured. Only enabled services' hostnames are requested; no certificate is requested for a disabled service's distinct hostname. A valid web certificate allows the UI to open even if SMTP provisioning fails, and vice versa.
+
+Autocert handles issuance and lifetime-based renewal. HTTP-01 validation is enabled; autocert may also use TLS-ALPN-01 on port 443. The service requests only configured hostnames. SMTP uses an RSA certificate for broad client compatibility and supports clients without TLS SNI; HTTPS uses the configured web hostname's certificate. Certificates are served from memory, with renewal updates adopted within a minute, and persisted atomically by autocert. No manual PEM installation or restart is needed.
+
+At first start, HTTP and HTTPS listeners run so validation can complete, but normal TLS handshakes fail until the web certificate is available. With web auto TLS enabled, HTTP visitors see a loading page with status 503 that refreshes every five seconds; once the web certificate is ready, the same request redirects to HTTPS with its path and query preserved. Pending pages and redirects are not cached, so visitors can see the loading page again if a certificate expires. Each service becomes available independently: SMTP with automatic TLS waits only for its mail certificate, and HTTPS redirects wait only for the web certificate. SMTP without automatic TLS starts normally. `/healthz` on the HTTP listener returns 503 while provisioning is pending and 204 when the certificates are ready. Initial issuance failures retry with backoff capped at one hour. During renewal failures, the current valid certificates remain active; expired certificates fail TLS handshakes and make health checks unhealthy. STARTTLS remains advertised after expiry, and TLS upgrades fail rather than downgrade. As with the existing SMTP receiver, senders may choose plaintext SMTP; automatic mode does not require encryption for inbound delivery. Private metrics and admin listeners remain private and use their existing configuration.
+
+Try `ACME_STAGING=true` first to verify DNS and port routing, then switch it to `false` and recreate the container for trusted certificates. Do not repeatedly delete the cache: it holds private keys and account state, avoids unnecessary issuance, and should be preserved across upgrades. Its directory is created with mode 0700 and cache files with mode 0600; protect backups accordingly. This deployment supports one instance owning the cache. If another proxy already owns ports 80/443, use the existing manual certificate/reverse proxy deployment instead.
+
+To troubleshoot provisioning, watch `docker compose -f compose.tls.yaml logs -f --tail=200 tmpmail`. Startup logs show the CA environment, configured domains and cache directory. Pending attempts log their start, progress every 30 seconds, completion and next retry time. Network errors and ACME HTTP error statuses also appear during background renewal. For more detail, set `ACME_DEBUG=true` in `.env`, recreate the container with `docker compose -f compose.tls.yaml up -d --build --force-recreate`, and follow the logs again. Debug logging includes methods, endpoints, status codes, durations, validation states, challenge types and CA-reported error reasons. It excludes account keys, raw request/response bodies, authorization headers and URL queries. Rate-limit responses also log their Retry-After value. HTTP 200 on an authorization request does not necessarily mean validation succeeded; check the logged validation state. Turn it off after troubleshooting.
+
+Check public A/AAAA records for **every** hostname with automatic TLS enabled, port mappings, firewall rules, and any proxy in front of the server. The public `/healthz` endpoint reports 503 until all certificates are ready. A request to `http://HOST/.well-known/acme-challenge/probe` should reach tmpmail and return 404 for the nonexistent token, without authentication or a redirect to HTTPS. HTTPS handshake failures are expected before initial issuance completes. Staging certificates are not trusted by browsers; use production once validation works. Do not delete the certificate cache to retry.
+
+Dependency license texts are included in `THIRD_PARTY_NOTICES` and copied with the project license to `/usr/share/licenses/tmpmail/` in the container. Include those files when distributing a standalone binary.
 
 ### Operations
 

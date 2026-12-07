@@ -45,17 +45,91 @@ func main() {
 	defer stop()
 	go store.RunCleanup(ctx, time.Minute)
 
-	smtpServer, err := app.NewSMTPServer(cfg, store)
+	analytics := app.OpenAnalytics(cfg)
+	defer analytics.Close()
+	var automaticTLS *app.AutoTLS
+	var provider app.CertificateProvider
+	if cfg.AutoTLSEnabled {
+		automaticTLS, err = app.NewAutoTLS(cfg)
+		if err != nil {
+			log.Fatalf("configure automatic TLS: %v", err)
+		}
+		if cfg.AutoTLSSMTPEnabled {
+			provider = automaticTLS
+		}
+	}
+	smtpServer, err := app.NewSMTPServerWithCertificate(cfg, store, provider, analytics)
 	if err != nil {
 		log.Fatalf("configure SMTP server: %v", err)
 	}
-	httpServer := newHTTPServer(cfg.HTTPAddr, app.NewHTTPServer(cfg, store))
+	applicationHandler := app.NewHTTPServer(cfg, store, analytics)
+	httpServer := newHTTPServer(cfg.HTTPAddr, applicationHandler)
+	var httpsServer *http.Server
+	var httpListener, httpsListener net.Listener
+	var manualHTTPS *app.ManualHTTPS
+	if cfg.HTTPSTLSCertFile != "" {
+		manualHTTPS, err = app.NewManualHTTPS(cfg)
+		if err != nil {
+			log.Fatalf("configure manual HTTPS: %v", err)
+		}
+		httpServer.Handler = manualHTTPS.HTTPHandler()
+		httpsServer = newHTTPServer(cfg.HTTPSAddr, manualHTTPS.HTTPSHandler(applicationHandler))
+		httpsServer.TLSConfig = manualHTTPS.TLSConfig()
+	}
+	if automaticTLS != nil {
+		httpServer.Handler = automaticTLS.HTTPHandler(httpServer.Handler)
+		if cfg.AutoTLSWebEnabled {
+			httpsServer = newHTTPServer(cfg.HTTPSAddr, automaticTLS.HTTPSHandler(applicationHandler))
+			httpsServer.TLSConfig = automaticTLS.HTTPSConfig()
+		}
+	}
+	if manualHTTPS != nil {
+		httpServer.Handler = manualHTTPS.GuardHealth(httpServer.Handler)
+	}
+	if automaticTLS != nil || manualHTTPS != nil {
+		httpListener, err = net.Listen("tcp", cfg.HTTPAddr)
+		if err != nil {
+			log.Fatalf("bind HTTP listener: %v", err)
+		}
+	}
+	if httpsServer != nil {
+		httpsListener, err = net.Listen("tcp", cfg.HTTPSAddr)
+		if err != nil {
+			httpListener.Close()
+			log.Fatalf("bind HTTPS listener: %v", err)
+		}
+	}
 
-	errCh := make(chan error, 3)
-	go func() { errCh <- smtpServer.ListenAndServe(ctx) }()
+	errCh := make(chan error, 5)
+	go func() {
+		if cfg.AutoTLSSMTPEnabled {
+			if err := automaticTLS.WaitSMTPReady(ctx); err != nil {
+				return
+			}
+		}
+		errCh <- smtpServer.ListenAndServe(ctx)
+	}()
+	if httpsServer != nil {
+		go func() {
+			log.Printf("HTTPS listening on %s", cfg.HTTPSAddr)
+			err := httpsServer.ServeTLS(httpsListener, "", "")
+			if errors.Is(err, http.ErrServerClosed) {
+				err = nil
+			}
+			errCh <- err
+		}()
+	}
+	if automaticTLS != nil {
+		go automaticTLS.Run(ctx)
+	}
 	go func() {
 		log.Printf("HTTP listening on %s", cfg.HTTPAddr)
-		err := httpServer.ListenAndServe()
+		var err error
+		if httpListener != nil {
+			err = httpServer.Serve(httpListener)
+		} else {
+			err = httpServer.ListenAndServe()
+		}
 		if errors.Is(err, http.ErrServerClosed) {
 			err = nil
 		}
@@ -74,6 +148,19 @@ func main() {
 		}()
 	}
 
+	var adminServer *http.Server
+	if cfg.AdminEnabled {
+		adminServer = newHTTPServer(cfg.AdminAddr, app.NewAdminServer(cfg, store, smtpServer, analytics, app.TLSRuntimeSources{Automatic: automaticTLS, ManualWeb: manualHTTPS}))
+		go func() {
+			log.Printf("private admin listening on %s (no application authentication)", cfg.AdminAddr)
+			err := adminServer.ListenAndServe()
+			if errors.Is(err, http.ErrServerClosed) {
+				err = nil
+			}
+			errCh <- err
+		}()
+	}
+
 	select {
 	case <-ctx.Done():
 		log.Printf("shutting down")
@@ -82,14 +169,25 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	stop()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		log.Printf("HTTP shutdown: %v", err)
 	}
+	if httpsServer != nil {
+		if err := httpsServer.Shutdown(shutdownCtx); err != nil {
+			log.Printf("HTTPS shutdown: %v", err)
+		}
+	}
 	if metricsServer != nil {
 		if err := metricsServer.Shutdown(shutdownCtx); err != nil {
 			log.Printf("metrics shutdown: %v", err)
+		}
+	}
+	if adminServer != nil {
+		if err := adminServer.Shutdown(shutdownCtx); err != nil {
+			log.Printf("admin shutdown: %v", err)
 		}
 	}
 	if err := smtpServer.Close(); err != nil {
