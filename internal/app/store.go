@@ -838,9 +838,42 @@ func (s *Store) normalizeStoredRecipients() error {
 		return nil
 	}
 	return s.inTx(func(tx *sql.Tx) error {
+		targets := make(map[string]bool, len(recipients))
 		for _, recipient := range recipients {
-			if _, err := tx.Exec("UPDATE messages SET recipient = ? WHERE recipient = ?", normalizeRecipient(recipient), recipient); err != nil {
+			target := normalizeRecipient(recipient)
+			targets[target] = true
+			if _, err := tx.Exec("UPDATE messages SET recipient = ? WHERE recipient = ?", target, recipient); err != nil {
 				return err
+			}
+		}
+		// One delivery to inboxes that now merge (Build@ and build@) left one row
+		// per old inbox on the same blob; keep the first and drop the rest.
+		for target := range targets {
+			type dup struct{ id, blobID string }
+			var dups []dup
+			rows, err := tx.Query(`SELECT id, blob_id FROM messages m WHERE recipient = ? AND EXISTS (
+				SELECT 1 FROM messages o WHERE o.recipient = m.recipient AND o.blob_id = m.blob_id AND o.rowid < m.rowid)`, target)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var d dup
+				if err := rows.Scan(&d.id, &d.blobID); err != nil {
+					rows.Close()
+					return err
+				}
+				dups = append(dups, d)
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+			for _, d := range dups {
+				// A kept sibling still references the blob, so this only decrements ref_count.
+				if _, _, err := deleteMessageTx(tx, d.id, d.blobID); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

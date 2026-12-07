@@ -345,15 +345,24 @@ func renderInbox(ctx context.Context, w http.ResponseWriter, store *Store, domai
 		OlderOffset int
 		CountLabel  string
 		SelectedID  string
-	}{pageChrome: newPageChrome(), InboxName: inboxName, Domain: domain}
+		TypedName   string
+	}{Domain: domain}
+	// Accept a full address at this domain, as pasted.
+	if at := strings.LastIndex(inboxName, "@"); at >= 0 && strings.EqualFold(inboxName[at+1:], domain) {
+		inboxName = inboxName[:at]
+	}
+	data.pageChrome, data.InboxName = newPageChrome(), strings.ToLower(inboxName)
+	if data.InboxName != inboxName {
+		data.TypedName = inboxName
+	}
 	if inboxName != "" {
 		if strings.ContainsAny(inboxName, "@/\\") {
-			data.Error = "Enter only the inbox name, without the domain."
+			data.Error = "Only addresses at " + domain + " work here."
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_ = inboxTemplate.Execute(w, data)
 			return
 		}
-		data.Address = inboxName + "@" + domain
+		data.Address = data.InboxName + "@" + domain
 		messages, hasMore, err := store.ListPageContext(ctx, data.Address, defaultPageSize, offset)
 		if ctx.Err() != nil {
 			return
@@ -376,7 +385,7 @@ func renderInbox(ctx context.Context, w http.ResponseWriter, store *Store, domai
 				return
 			}
 			fromName, fromAddress := senderFromHeaders("From: "+message.From, message.From)
-			query := url.Values{"inbox": {inboxName}, "message": {message.ID}}
+			query := url.Values{"inbox": {data.InboxName}, "message": {message.ID}}
 			if offset > 0 {
 				query.Set("offset", strconv.Itoa(offset))
 			}

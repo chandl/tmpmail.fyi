@@ -82,7 +82,7 @@ Set both `SMTP_TLS_CERT_FILE` and `SMTP_TLS_KEY_FILE` to enable SMTP `STARTTLS`;
 
 For a Docker certificate-manager sidecar, mount a dedicated `smtp-certs` volume read-only at `/certs` in tmpmail. The manager should atomically stage `fullchain.pem` and `privkey.pem` into that volume with permissions readable by the `tmpmail` container user. Do not mount any API token or the certificate manager's full working directory into tmpmail.
 
-`MAIL_DOMAIN` is required. Only recipients at that domain are accepted; every local part is a valid disposable inbox. Recipient domains are normalized to lowercase for SMTP delivery and API lookup, so `build@MAIL.EXAMPLE.COM` and `build@mail.example.com` reach the same inbox. Local-part case is preserved: `Build` and `build` are separate inboxes. Existing stored recipient domains are normalized when the service starts.
+`MAIL_DOMAIN` is required. Only recipients at that domain are accepted; every local part is a valid disposable inbox. Addresses are case-insensitive: recipients are lowercased for SMTP delivery and API lookup, so `Build@MAIL.EXAMPLE.COM` and `build@mail.example.com` reach the same inbox. Existing stored recipients are lowercased when the service starts.
 
 ## Inbox UI and message rendering
 

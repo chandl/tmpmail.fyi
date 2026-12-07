@@ -481,6 +481,29 @@ func TestEmptyInboxShowsStartCard(t *testing.T) {
 	}
 }
 
+func TestMixedCaseInboxIsLowercasedWithNote(t *testing.T) {
+	store := testStore(t, time.Hour)
+	handler := NewHTTPServer(Config{MailDomain: "mail.test"}, store)
+	get := func(path string) string {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		return response.Body.String()
+	}
+	page := get("/?inbox=Quiet")
+	if !strings.Contains(page, `data-copy="quiet@mail.test"`) || !strings.Contains(page, `value="quiet"`) || !strings.Contains(page, "case-hint") {
+		t.Fatalf("expected lowercased address and case note, got %q", page)
+	}
+	if strings.Contains(get("/?inbox=quiet"), "case-hint") {
+		t.Fatal("case note shown for an already-lowercase name")
+	}
+	if page := get("/?inbox=quiet@MAIL.TEST"); !strings.Contains(page, `data-copy="quiet@mail.test"`) || strings.Contains(page, `role="alert"`) {
+		t.Fatalf("expected a pasted full address to open the inbox, got %q", page)
+	}
+	if page := get("/?inbox=quiet@other.test"); !strings.Contains(page, "Only addresses at mail.test work here.") {
+		t.Fatalf("expected an error for another domain, got %q", page)
+	}
+}
+
 func TestSenderFromHeaders(t *testing.T) {
 	for _, tc := range []struct{ headers, envelope, name, address string }{
 		{"From: \"Jamie from QA\" <jamie@qa.example>\r\nSubject: hi", "bounce@qa.example", "Jamie from QA", "jamie@qa.example"},

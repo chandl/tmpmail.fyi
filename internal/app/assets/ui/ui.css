@@ -143,8 +143,8 @@ kbd{display:inline-block;min-width:1.6em;padding:0 5px;border:1px solid var(--bo
 .toolbar{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 24px;padding:24px 0 18px}
 .toolbar-address{flex:1 1 440px;min-width:0;max-width:640px}
 .toolbar-label{display:block;margin-bottom:8px;color:var(--muted);font-size:13px;font-weight:500}
-.toolbar-address form{display:flex;gap:8px}
-.toolbar-address .address-field{flex:1}
+#inbox-form{display:flex;gap:8px}
+#inbox-form .address-field{flex:1}
 .toolbar-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .status-line{display:flex;align-items:center;gap:8px;margin-right:14px;color:var(--muted);font-size:13.5px;white-space:nowrap}
 .status-line .sep{opacity:.6}

@@ -160,7 +160,7 @@ func TestStartupReconcilesUncommittedAndPendingFiles(t *testing.T) {
 		t.Fatalf("wrong recovery accounting")
 	}
 	list, err := s.List("Local@MAIL.TEST")
-	if err != nil || len(list) != 1 || list[0].Recipient != "Local@mail.test" {
+	if err != nil || len(list) != 1 || list[0].Recipient != "local@mail.test" {
 		t.Fatalf("legacy normalization: %v %v", list, err)
 	}
 }
@@ -214,18 +214,59 @@ func TestEvictionQueryUsesReceivedIndex(t *testing.T) {
 	}
 }
 
-func TestStoreNormalizesRecipientDomainsWithoutFoldingLocalPart(t *testing.T) {
+func TestStoreRecipientsAreCaseInsensitive(t *testing.T) {
 	s := testStore(t, time.Hour)
 	saved, err := s.Save([]string{"Local@MAIL.TEST", "Local@mail.test", "local@mail.test"}, "sender", []byte("Subject: domains\r\n\r\nbody"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(saved) != 2 {
+	if len(saved) != 1 {
 		t.Fatalf("dedup recipients: %v", saved)
 	}
 	list, err := s.List("Local@MAIL.TEST")
-	if err != nil || len(list) != 1 || list[0].Recipient != "Local@mail.test" {
+	if err != nil || len(list) != 1 || list[0].Recipient != "local@mail.test" {
 		t.Fatalf("normalized list: %v %v", list, err)
+	}
+}
+
+func TestStartupMergesInboxesThatDifferOnlyByCase(t *testing.T) {
+	dir := t.TempDir()
+	dbPath, msgDir := filepath.Join(dir, "mail.db"), filepath.Join(dir, "messages")
+	cfg := Config{MessageTTL: time.Hour, MaxMessageBytes: 1024, MaxStorageBytes: 1024}
+	s, err := OpenStore(dbPath, msgDir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Recreate pre-change rows: one delivery to Build@ and build@ (shared blob),
+	// plus a separate message to BUILD@.
+	shared, err := s.Save([]string{"build@mail.test", "other@mail.test"}, "sender", []byte("Subject: shared\r\n\r\nbody"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	separate := saveOne(t, s, "build2@mail.test", "sender", []byte("Subject: separate\r\n\r\nbody"))
+	for id, recipient := range map[string]string{shared[1].ID: "Build@mail.test", separate.ID: "BUILD@mail.test"} {
+		if _, err := s.db.Exec("UPDATE messages SET recipient = ? WHERE id = ?", recipient, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenStore(dbPath, msgDir, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	list, err := s.List("Build@mail.test")
+	if err != nil || len(list) != 2 {
+		t.Fatalf("merged inbox: %v %v", list, err)
+	}
+	var refCount int
+	if err := s.db.QueryRow("SELECT b.ref_count FROM blobs b JOIN messages m ON m.blob_id = b.id WHERE m.id = ?", shared[0].ID).Scan(&refCount); err != nil || refCount != 1 {
+		t.Fatalf("shared blob ref_count=%d err=%v", refCount, err)
+	}
+	if s.storedMessages != 2 {
+		t.Fatalf("storedMessages=%d", s.storedMessages)
 	}
 }
 
