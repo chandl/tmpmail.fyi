@@ -85,27 +85,37 @@
   if (form && input) {
     const domain = input.dataset.domain || '';
     let leaving = false;
+    const openButton = $('[data-open]', form);
+    const copyButtons = [...$$('[data-copy]', form), ...$$('.address-actions [data-copy]')];
+    // Accept a pasted full address for this domain.
+    const stripDomain = value => (domain && value.toLowerCase().endsWith('@' + domain.toLowerCase()) ? value.slice(0, -domain.length - 1) : value);
     const normalize = () => {
-      let value = input.value.trim();
-      // Accept a pasted full address for this domain.
-      if (domain && value.toLowerCase().endsWith('@' + domain.toLowerCase())) value = value.slice(0, -domain.length - 1);
+      const value = stripDomain(input.value.trim());
       input.value = value;
       return value;
     };
+    // Show Open in place of Copy once the field names a different inbox.
+    const syncOpen = () => {
+      const value = stripDomain(input.value.trim());
+      const changed = Boolean(value) && value.toLowerCase() !== input.defaultValue.toLowerCase();
+      if (openButton) openButton.hidden = !changed;
+      copyButtons.forEach(button => { button.hidden = changed; });
+    };
     form.addEventListener('submit', event => {
       const value = normalize();
-      if (leaving || value === input.defaultValue) { event.preventDefault(); return; }
+      if (leaving || value.toLowerCase() === input.defaultValue.toLowerCase()) { event.preventDefault(); input.value = input.defaultValue; syncOpen(); return; }
       if (!value) { event.preventDefault(); input.value = input.defaultValue; return; }
       if (isInboxName(value)) storage.set(LAST_INBOX_KEY, value);
       leaving = true;
     });
     const fit = () => { input.style.width = 'calc(' + Math.max(input.value.length || input.placeholder.length, 4) + 'ch + var(--field-pad))'; };
-    input.addEventListener('input', fit);
-    input.addEventListener('change', () => {
-      if (normalize() && input.value !== input.defaultValue) form.requestSubmit();
+    input.addEventListener('input', () => {
+      if (stripDomain(input.value) !== input.value) input.value = stripDomain(input.value);
+      fit();
+      syncOpen();
     });
     input.addEventListener('keydown', event => {
-      if (event.key === 'Escape') { input.value = input.defaultValue; fit(); input.blur(); }
+      if (event.key === 'Escape') { input.value = input.defaultValue; fit(); syncOpen(); input.blur(); }
     });
     if (!input.value) {
       const name = storage.get(LAST_INBOX_KEY);

@@ -12,15 +12,17 @@
 </body></html>{{end}}
 
 {{define "address-form"}}<form id="inbox-form" action="/" method="get" novalidate>
-<label class="address-field {{if .Messages}}address-field-md{{else}}address-field-lg{{end}}"><span class="visually-hidden">Inbox name (the part before @{{.Domain}})</span>
+<label class="address-field {{if .Messages}}address-field-md{{else}}address-field-lg{{end}}"><span class="visually-hidden">Inbox name or full address at {{.Domain}}</span>
 <input id="inbox" name="inbox" value="{{.InboxName}}" style="width:calc({{if .InboxName}}{{len .InboxName}}{{else}}15{{end}}ch + var(--field-pad))" placeholder="calm-otter-3f9k" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" data-domain="{{.Domain}}"><span class="address-domain" aria-hidden="true">@{{.Domain}}</span>
 </label>
+<button class="btn btn-primary" type="submit" data-open hidden>Open</button>
 {{if .Messages}}<button class="btn btn-primary" type="button" data-copy="{{.Address}}">{{template "copy-label" "Copy"}}</button>{{end}}
-</form>{{end}}
+</form>
+{{if and .TypedName .Address}}<p class="hint case-hint">Addresses aren't case-sensitive.</p>{{end}}{{end}}
 
 {{define "start"}}<section class="start" aria-labelledby="start-title">
 <h1 id="start-title">Get a temporary email address</h1>
-<p class="lede">Use it anywhere you need an email address. No sign-up; messages are deleted after {{.MessageLifetime}}.</p>
+<p class="lede">Every address at {{.Domain}} is a working inbox. No sign-up; messages are deleted after {{.MessageLifetime}}.</p>
 {{template "address-form" .}}
 <div class="address-actions">
 {{if .Address}}<button class="btn btn-primary" type="button" data-copy="{{.Address}}">{{template "copy-label" "Copy address"}}</button>{{end}}

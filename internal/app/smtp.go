@@ -304,14 +304,8 @@ func (s *smtpSession) Data(r io.Reader) error {
 	return nil
 }
 
-// normalizeRecipient canonicalizes the case-insensitive domain while preserving
-// the local part, which may be case-sensitive.
-func normalizeRecipient(address string) string {
-	if at := strings.LastIndex(address, "@"); at >= 0 {
-		return address[:at+1] + strings.ToLower(address[at+1:])
-	}
-	return address
-}
+// normalizeRecipient lowercases the whole address so inboxes are case-insensitive.
+func normalizeRecipient(address string) string { return strings.ToLower(address) }
 
 func containsRecipient(recipients []string, address string) bool {
 	for _, recipient := range recipients {

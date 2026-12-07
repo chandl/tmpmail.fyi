@@ -351,15 +351,21 @@ func renderInbox(ctx context.Context, w http.ResponseWriter, store *Store, domai
 		OlderOffset int
 		CountLabel  string
 		SelectedID  string
-	}{pageChrome: publicPageChrome(store.cfg.MessageTTL), InboxName: inboxName, Domain: domain}
+		TypedName   string
+	}{Domain: domain}
+	inboxName = stripMailDomain(inboxName, domain)
+	data.pageChrome, data.InboxName = publicPageChrome(store.cfg.MessageTTL), strings.ToLower(inboxName)
+	if data.InboxName != inboxName {
+		data.TypedName = inboxName
+	}
 	if inboxName != "" {
 		if strings.ContainsAny(inboxName, "@/\\") {
-			data.Error = "Enter only the inbox name, without the domain."
+			data.Error = "Only addresses at " + domain + " work here."
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_ = inboxTemplate.Execute(w, data)
 			return
 		}
-		data.Address = inboxName + "@" + domain
+		data.Address = data.InboxName + "@" + domain
 		messages, hasMore, err := store.ListPageContext(ctx, data.Address, defaultPageSize, offset)
 		if ctx.Err() != nil {
 			return
@@ -382,7 +388,7 @@ func renderInbox(ctx context.Context, w http.ResponseWriter, store *Store, domai
 				return
 			}
 			fromName, fromAddress := senderFromHeaders("From: "+message.From, message.From)
-			query := url.Values{"inbox": {inboxName}, "message": {message.ID}}
+			query := url.Values{"inbox": {data.InboxName}, "message": {message.ID}}
 			if offset > 0 {
 				query.Set("offset", strconv.Itoa(offset))
 			}
@@ -495,6 +501,14 @@ func boundedEventString(value string, limit int) string {
 	return strings.ToValidUTF8(value, "")
 }
 
+// stripMailDomain accepts a full address at this domain, as pasted, and returns its inbox name.
+func stripMailDomain(name, domain string) string {
+	if at := strings.LastIndex(name, "@"); at >= 0 && strings.EqualFold(name[at+1:], domain) {
+		return name[:at]
+	}
+	return name
+}
+
 func analyticsHTTP(next http.Handler, analytics *Analytics, ipHeader, mailDomain string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
@@ -509,6 +523,7 @@ func analyticsHTTP(next http.Handler, analytics *Analytics, ipHeader, mailDomain
 			recipient = strings.TrimSpace(r.URL.Query().Get("inbox"))
 		}
 		if route == "/" || route == "/{inbox}" {
+			recipient = stripMailDomain(recipient, mailDomain)
 			if recipient != "" && !strings.ContainsAny(recipient, "@/\\") {
 				recipient += "@" + mailDomain
 			} else {
@@ -519,7 +534,7 @@ func analyticsHTTP(next http.Handler, analytics *Analytics, ipHeader, mailDomain
 			ID: uuid.NewString(), Kind: "http", Timestamp: started.UTC(), IP: resolvedClientIP(r, ipHeader),
 			UserAgent: boundedEventString(r.UserAgent(), 512), Route: route, Method: boundedEventString(r.Method, 16),
 			Status: status, DurationMS: float64(time.Since(started).Microseconds()) / 1000,
-			Recipient: boundedEventString(recipient, 320), MessageID: boundedEventString(messageID, 128),
+			Recipient: boundedEventString(normalizeRecipient(recipient), 320), MessageID: boundedEventString(messageID, 128),
 			Polling: r.Header.Get("X-Tmpmail-Poll") == "1" && route == "/api/v1/inboxes/{inbox}",
 		})
 	})

@@ -14,7 +14,7 @@ import (
 
 // Exercise the boundaries between SMTP canonicalization, persistence, the
 // API, MIME previews and byte-preserving attachment downloads.
-func TestSMTPToHTTPNormalizesDomainsAndDecodesPreview(t *testing.T) {
+func TestSMTPToHTTPFoldsAddressCaseAndDecodesPreview(t *testing.T) {
 	store := testStore(t, time.Hour)
 	server := mustNewSMTPServer(t, store.cfg, store)
 	client, reader := startSMTPServer(t, server)
@@ -63,8 +63,8 @@ func TestSMTPToHTTPNormalizesDomainsAndDecodesPreview(t *testing.T) {
 		}
 		ids = append(ids, page.Messages[0].Id)
 	}
-	if ids[0] == ids[1] {
-		t.Fatal("local-part case was collapsed")
+	if ids[0] != ids[1] {
+		t.Fatal("local-part case was not collapsed")
 	}
 	var preview struct{ Text string }
 	if err := json.Unmarshal(get("/ui/messages/"+ids[0]).Body.Bytes(), &preview); err != nil {

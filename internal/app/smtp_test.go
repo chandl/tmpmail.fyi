@@ -487,7 +487,7 @@ func TestStoreRuntimeCleanupErrorsWithoutMetrics(t *testing.T) {
 	}
 }
 
-func TestSMTPRecipientDomainNormalization(t *testing.T) {
+func TestSMTPRecipientsAreCaseInsensitive(t *testing.T) {
 	store := testStore(t, time.Hour)
 	server := mustNewSMTPServer(t, Config{MailDomain: "MAIL.TEST"}, store)
 	session := &smtpSession{server: server}
@@ -496,15 +496,15 @@ func TestSMTPRecipientDomainNormalization(t *testing.T) {
 			t.Fatalf("accept %q: %v", address, err)
 		}
 	}
-	if len(session.recipients) != 2 || session.recipients[0] != "Build@mail.test" || session.recipients[1] != "build@mail.test" {
-		t.Fatalf("expected domain deduplication and distinct local-part case, got %v", session.recipients)
+	if len(session.recipients) != 1 || session.recipients[0] != "build@mail.test" {
+		t.Fatalf("expected case-insensitive deduplication, got %v", session.recipients)
 	}
 	if err := session.Data(strings.NewReader("Subject: domain case\r\n\r\nhello")); err != nil {
 		t.Fatal(err)
 	}
-	for _, address := range []string{"Build@mail.test", "build@mail.test"} {
+	for _, address := range []string{"Build@MAIL.TEST", "build@mail.test"} {
 		messages, err := store.List(address)
-		if err != nil || len(messages) != 1 || messages[0].Recipient != address {
+		if err != nil || len(messages) != 1 || messages[0].Recipient != "build@mail.test" {
 			t.Fatalf("lookup %q: messages=%v err=%v", address, messages, err)
 		}
 	}

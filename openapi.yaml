@@ -106,7 +106,7 @@ components:
       name: inbox
       in: path
       required: true
-      description: Full recipient email address, URL-encoded when necessary.
+      description: Full recipient email address, URL-encoded when necessary. Case-insensitive; addresses are lowercased, so `Build-482@tmpmail.fyi` and `build-482@tmpmail.fyi` are the same inbox.
       schema:
         type: string
         format: email
@@ -143,6 +143,7 @@ components:
         recipient:
           type: string
           format: email
+          description: The recipient address, always lowercased.
           example: build-482@tmpmail.fyi
         from:
           type: string
